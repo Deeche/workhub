@@ -1,0 +1,798 @@
+openapi: 3.0.3
+info:
+  title: WorkHub Starter API
+  version: "0.1"
+  description: >
+    WorkHub Starter (Lv1) API. Customer-isolated deployment (1 customer = 1 environment).
+    SSOT is Postgres. AI is L1 (draft-only). Auto-send is prohibited in Starter.
+servers:
+  - url: http://localhost:3000
+tags:
+  - name: Health
+  - name: Config
+  - name: WorkItems
+  - name: Intake
+  - name: Artifacts
+  - name: Webhooks
+  - name: OpsLog
+
+security:
+  - ApiKeyAuth: []
+
+components:
+  securitySchemes:
+    ApiKeyAuth:
+      type: apiKey
+      in: header
+      name: X-API-Key
+
+  schemas:
+    ErrorResponse:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            details:
+              type: object
+              additionalProperties: true
+          required: [code, message]
+      required: [error]
+
+    HealthResponse:
+      type: object
+      properties:
+        ok:
+          type: boolean
+      required: [ok]
+
+    WorkStatus:
+      type: string
+      enum: [NEW, TRIAGED, IN_PROGRESS, WAITING, DONE, CANCELED]
+
+    WorkItem:
+      type: object
+      properties:
+        work_id:
+          type: string
+          format: uuid
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        source_channel:
+          type: string
+          enum: [gmail, webform, manual]
+        conversation_key:
+          type: string
+          description: "gmail:<threadId> or webform:<submissionId>"
+        customer_name:
+          type: string
+        summary:
+          type: string
+        status:
+          $ref: '#/components/schemas/WorkStatus'
+        owner:
+          type: string
+        due_at:
+          type: string
+          format: date-time
+          nullable: true
+        next_action:
+          type: string
+        priority_hint:
+          type: string
+          description: 'HIGH? only (Starter must not set LOW).'
+        source_ref:
+          type: string
+        closed_reason:
+          type: string
+      required:
+        - work_id
+        - created_at
+        - updated_at
+        - source_channel
+        - conversation_key
+        - customer_name
+        - summary
+        - status
+        - owner
+        - next_action
+        - priority_hint
+        - source_ref
+        - closed_reason
+
+    WorkItemListResponse:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/WorkItem'
+        total:
+          type: integer
+      required: [items, total]
+
+    IntakeEvent:
+      type: object
+      properties:
+        event_id:
+          type: string
+          format: uuid
+        created_at:
+          type: string
+          format: date-time
+        source:
+          type: string
+          enum: [gmail, webform, manual]
+        external_id:
+          type: string
+          description: "Unique event id (e.g., Gmail messageId, form submissionId)."
+        conversation_key:
+          type: string
+        occurred_at:
+          type: string
+          format: date-time
+        work_id:
+          type: string
+          format: uuid
+          nullable: true
+        subject:
+          type: string
+        from_address:
+          type: string
+        payload_text:
+          type: string
+        raw_payload_ref:
+          type: string
+      required:
+        - event_id
+        - created_at
+        - source
+        - external_id
+        - conversation_key
+        - occurred_at
+        - subject
+        - from_address
+        - payload_text
+        - raw_payload_ref
+
+    Artifact:
+      type: object
+      properties:
+        artifact_id:
+          type: string
+          format: uuid
+        created_at:
+          type: string
+          format: date-time
+        source:
+          type: string
+          enum: [gmail, webform, manual]
+        external_id:
+          type: string
+        storage_key:
+          type: string
+        content_type:
+          type: string
+        size_bytes:
+          type: integer
+          format: int64
+        sha256:
+          type: string
+        status:
+          type: string
+          enum: [UPLOADING, READY, FAILED]
+        error_message:
+          type: string
+      required:
+        - artifact_id
+        - created_at
+        - source
+        - external_id
+        - storage_key
+        - content_type
+        - size_bytes
+        - sha256
+        - status
+        - error_message
+
+    AiOutput:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        created_at:
+          type: string
+          format: date-time
+        work_id:
+          type: string
+          format: uuid
+        model:
+          type: string
+        type:
+          type: string
+          enum: [summary, classification, next_action, reply_draft, handoff_note]
+        content:
+          type: string
+        meta:
+          type: object
+          additionalProperties: true
+      required: [id, created_at, work_id, model, type, content, meta]
+
+    WorkDetailResponse:
+      type: object
+      properties:
+        work:
+          $ref: '#/components/schemas/WorkItem'
+        intake_events:
+          type: array
+          items:
+            $ref: '#/components/schemas/IntakeEvent'
+        artifacts:
+          type: array
+          items:
+            $ref: '#/components/schemas/Artifact'
+        ai_outputs:
+          type: array
+          items:
+            $ref: '#/components/schemas/AiOutput'
+      required: [work, intake_events, artifacts, ai_outputs]
+
+    PatchWorkItemRequest:
+      type: object
+      properties:
+        status:
+          $ref: '#/components/schemas/WorkStatus'
+        owner:
+          type: string
+        due_at:
+          type: string
+          format: date-time
+          nullable: true
+        next_action:
+          type: string
+        closed_reason:
+          type: string
+      additionalProperties: false
+
+    ConfigListResponse:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              key:
+                type: string
+              value:
+                type: string
+            required: [key, value]
+      required: [items]
+
+    ConfigUpsertRequest:
+      type: object
+      description: >
+        Upsert config keys. In Starter, auto_send_enabled must remain "false".
+      additionalProperties:
+        type: string
+
+    IntakeAttachmentInput:
+      type: object
+      properties:
+        external_id:
+          type: string
+        filename:
+          type: string
+        content_type:
+          type: string
+        size_bytes:
+          type: integer
+          format: int64
+        storage_key:
+          type: string
+        sha256:
+          type: string
+      required: [filename, content_type, storage_key]
+
+    IntakeEventCreateRequest:
+      type: object
+      properties:
+        source:
+          type: string
+          enum: [gmail, webform, manual]
+        external_id:
+          type: string
+        conversation_key:
+          type: string
+        occurred_at:
+          type: string
+          format: date-time
+        from_address:
+          type: string
+        subject:
+          type: string
+        payload_text:
+          type: string
+        customer_name:
+          type: string
+        source_ref:
+          type: string
+        attachments:
+          type: array
+          items:
+            $ref: '#/components/schemas/IntakeAttachmentInput'
+      required:
+        - source
+        - external_id
+        - conversation_key
+        - occurred_at
+        - customer_name
+
+    IntakeEventCreateResponse:
+      type: object
+      properties:
+        result:
+          type: string
+          enum: [OK]
+        work_id:
+          type: string
+          format: uuid
+        created:
+          type: boolean
+        skipped:
+          type: boolean
+      required: [result, work_id, created, skipped]
+
+    PresignRequest:
+      type: object
+      properties:
+        content_type:
+          type: string
+        filename:
+          type: string
+      required: [content_type, filename]
+
+    PresignResponse:
+      type: object
+      properties:
+        artifact_id:
+          type: string
+          format: uuid
+        storage_key:
+          type: string
+        upload_url:
+          type: string
+      required: [artifact_id, storage_key, upload_url]
+
+    ArtifactCompleteRequest:
+      type: object
+      properties:
+        size_bytes:
+          type: integer
+          format: int64
+        sha256:
+          type: string
+      required: [size_bytes, sha256]
+
+    LinkArtifactRequest:
+      type: object
+      properties:
+        artifact_id:
+          type: string
+          format: uuid
+        role:
+          type: string
+          default: evidence
+      required: [artifact_id]
+
+    OpsLogItem:
+      type: object
+      properties:
+        log_id:
+          type: string
+          format: uuid
+        created_at:
+          type: string
+          format: date-time
+        work_id:
+          type: string
+          format: uuid
+          nullable: true
+        component:
+          type: string
+        action:
+          type: string
+        result:
+          type: string
+          enum: [OK, ERROR, SKIP]
+        message:
+          type: string
+        meta:
+          type: object
+          additionalProperties: true
+      required: [log_id, created_at, component, action, result, message, meta]
+
+    OpsLogListResponse:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/OpsLogItem'
+        total:
+          type: integer
+      required: [items, total]
+
+paths:
+  /health:
+    get:
+      tags: [Health]
+      security: []
+      summary: Health check
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+
+  /health/db:
+    get:
+      tags: [Health]
+      security: []
+      summary: Database connectivity check
+      responses:
+        '200':
+          description: DB OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+        '500':
+          description: DB error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /config:
+    get:
+      tags: [Config]
+      summary: List config key-values
+      responses:
+        '200':
+          description: Config list
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConfigListResponse'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    put:
+      tags: [Config]
+      summary: Upsert config key-values
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConfigUpsertRequest'
+      responses:
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConfigListResponse'
+        '400':
+          description: Invalid (e.g., auto_send_enabled != false)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /work-items:
+    get:
+      tags: [WorkItems]
+      summary: List work items
+      parameters:
+        - in: query
+          name: status
+          schema:
+            $ref: '#/components/schemas/WorkStatus'
+        - in: query
+          name: owner
+          schema:
+            type: string
+        - in: query
+          name: overdue
+          schema:
+            type: boolean
+        - in: query
+          name: q
+          schema:
+            type: string
+        - in: query
+          name: limit
+          schema:
+            type: integer
+            default: 50
+            maximum: 200
+        - in: query
+          name: offset
+          schema:
+            type: integer
+            default: 0
+      responses:
+        '200':
+          description: Work list
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkItemListResponse'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /work-items/{work_id}:
+    get:
+      tags: [WorkItems]
+      summary: Get work item detail (incl. events, artifacts, AI outputs)
+      parameters:
+        - in: path
+          name: work_id
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Work detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkDetailResponse'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    patch:
+      tags: [WorkItems]
+      summary: Update work item fields (Starter: status/owner/due_at/next_action/closed_reason)
+      parameters:
+        - in: path
+          name: work_id
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchWorkItemRequest'
+      responses:
+        '200':
+          description: Updated work item
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkItem'
+        '400':
+          description: Invalid transition or missing required fields for TRIAGED, etc.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /intake-events:
+    post:
+      tags: [Intake]
+      summary: Intake Gateway - create intake event and create/link work item idempotently
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IntakeEventCreateRequest'
+      responses:
+        '200':
+          description: Intake processed (OK; may be idempotent skip)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IntakeEventCreateResponse'
+        '400':
+          description: Invalid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Conflict (optional; usually handled as SKIP)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /artifacts/presign:
+    post:
+      tags: [Artifacts]
+      summary: Create artifact record (UPLOADING) and return presigned upload URL
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PresignRequest'
+      responses:
+        '200':
+          description: Presign response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PresignResponse'
+
+  /artifacts/{artifact_id}/complete:
+    post:
+      tags: [Artifacts]
+      summary: Mark artifact as READY (complete upload)
+      parameters:
+        - in: path
+          name: artifact_id
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ArtifactCompleteRequest'
+      responses:
+        '200':
+          description: Completed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Artifact'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /work-items/{work_id}/artifacts:
+    get:
+      tags: [Artifacts]
+      summary: List artifacts linked to a work item
+      parameters:
+        - in: path
+          name: work_id
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Artifact list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Artifact'
+                  total:
+                    type: integer
+                required: [items, total]
+    post:
+      tags: [Artifacts]
+      summary: Link an existing artifact to a work item
+      parameters:
+        - in: path
+          name: work_id
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LinkArtifactRequest'
+      responses:
+        '200':
+          description: Linked
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                required: [ok]
+
+  /webhooks/webform:
+    post:
+      tags: [Webhooks]
+      security: []
+      summary: Webform webhook (maps to /intake-events internally)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '200':
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+
+  /ops-log:
+    get:
+      tags: [OpsLog]
+      summary: List ops logs (debug/audit)
+      parameters:
+        - in: query
+          name: component
+          schema:
+            type: string
+        - in: query
+          name: work_id
+          schema:
+            type: string
+            format: uuid
+        - in: query
+          name: limit
+          schema:
+            type: integer
+            default: 50
+            maximum: 200
+        - in: query
+          name: offset
+          schema:
+            type: integer
+            default: 0
+      responses:
+        '200':
+          description: Ops log list
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OpsLogListResponse'
