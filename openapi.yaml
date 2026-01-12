@@ -15,6 +15,7 @@ tags:
   - name: Artifacts
   - name: Webhooks
   - name: OpsLog
+  - name: Internal
 
 security:
   - ApiKeyAuth: []
@@ -35,6 +36,7 @@ components:
           properties:
             code:
               type: string
+              enum: [INVALID_ARGUMENT, CONFLICT, NOT_FOUND, UNAUTHORIZED, RATE_LIMITED, INTERNAL]
             message:
               type: string
             details:
@@ -74,25 +76,31 @@ components:
           description: "gmail:<threadId> or webform:<submissionId>"
         customer_name:
           type: string
+          maxLength: 120
         summary:
           type: string
+          maxLength: 500
         status:
           $ref: '#/components/schemas/WorkStatus'
         owner:
           type: string
+          description: Stored as lower+trim (case-insensitive match).
         due_at:
           type: string
           format: date-time
           nullable: true
+          description: Required for TRIAGED/IN_PROGRESS/WAITING (null not allowed in those states).
         next_action:
           type: string
+          maxLength: 500
         priority_hint:
           type: string
-          description: 'HIGH? only (Starter must not set LOW).'
+          description: 'HIGH? only (Starter must not set LOW). MVP may keep empty.'
         source_ref:
           type: string
         closed_reason:
           type: string
+          maxLength: 200
       required:
         - work_id
         - created_at
@@ -145,10 +153,13 @@ components:
           nullable: true
         subject:
           type: string
+          maxLength: 200
         from_address:
           type: string
         payload_text:
           type: string
+          maxLength: 4000
+          description: HTML should be normalized to plain text before ingestion (trim/whitespace collapse).
         raw_payload_ref:
           type: string
       required:
@@ -181,6 +192,8 @@ components:
           type: string
         content_type:
           type: string
+          description: Allowed: image/*, application/pdf, text/plain, text/csv
+          pattern: '^(image/[^\s]+|application/pdf|text/plain|text/csv)$'
         size_bytes:
           type: integer
           format: int64
@@ -191,6 +204,9 @@ components:
           enum: [UPLOADING, READY, FAILED]
         error_message:
           type: string
+        role:
+          type: string
+          description: Role in work_artifacts (present when listed via a work link).
       required:
         - artifact_id
         - created_at
@@ -227,6 +243,55 @@ components:
           additionalProperties: true
       required: [id, created_at, work_id, model, type, content, meta]
 
+    AiOutputType:
+      type: string
+      enum: [summary, classification, next_action, reply_draft, handoff_note]
+
+    AiRunRequest:
+      type: object
+      properties:
+        work_id:
+          type: string
+          format: uuid
+        types:
+          type: array
+          items:
+            $ref: '#/components/schemas/AiOutputType'
+        force:
+          type: boolean
+      required: [work_id]
+      additionalProperties: false
+
+    AiRunResponse:
+      type: object
+      properties:
+        result:
+          type: string
+          enum: [OK, SKIP]
+        work_id:
+          type: string
+          format: uuid
+        message:
+          type: string
+      required: [result, work_id]
+
+    JobRunRequest:
+      type: object
+      properties:
+        force:
+          type: boolean
+      additionalProperties: false
+
+    JobRunResponse:
+      type: object
+      properties:
+        result:
+          type: string
+          enum: [OK, SKIP]
+        message:
+          type: string
+      required: [result]
+
     WorkDetailResponse:
       type: object
       properties:
@@ -251,6 +316,9 @@ components:
       properties:
         status:
           $ref: '#/components/schemas/WorkStatus'
+        expected_updated_at:
+          type: string
+          format: date-time
         owner:
           type: string
         due_at:
@@ -259,8 +327,13 @@ components:
           nullable: true
         next_action:
           type: string
+          description: Server truncates to 500 characters if longer.
+        summary:
+          type: string
+          description: Server truncates to 500 characters if longer.
         closed_reason:
           type: string
+          description: Server truncates to 200 characters if longer.
       additionalProperties: false
 
     ConfigListResponse:
@@ -281,27 +354,30 @@ components:
     ConfigUpsertRequest:
       type: object
       description: >
-        Upsert config keys. In Starter, auto_send_enabled must remain "false".
+        Upsert config keys. Request may include a subset; server merges with existing config and validates required keys after merge.
+        In Starter, auto_send_enabled must remain "false".
+        timezone is fixed to Asia/Tokyo. business_hours is HH:MM-HH:MM (24h, no overnight).
+        weekly_digest_day is Mon..Sun. ai_enabled/auto_send_enabled are "true"|"false".
+        default_sla_hours/stale_warning_days/stale_escalation_days are non-negative integer strings.
+        triage_owner/notify_overdue_to accept comma-separated emails (trim whitespace, case-insensitive dedupe).
+        Notifications are sent to To only (CC/BCC not supported in MVP).
+        triage_owner/notify_overdue_to must pass basic email validation and cannot be empty after parsing.
+        Required keys (MVP): timezone, business_hours, default_sla_hours, triage_owner, notify_overdue_to, weekly_digest_day.
+        Optional keys default to ai_enabled=false, auto_send_enabled=false, stale_warning_days=0, stale_escalation_days=0.
       additionalProperties:
         type: string
 
     IntakeAttachmentInput:
       type: object
+      description: Artifact created via /artifacts/presign, uploaded, and READY (source must match intake source).
       properties:
-        external_id:
+        artifact_id:
           type: string
-        filename:
+          format: uuid
+        role:
           type: string
-        content_type:
-          type: string
-        size_bytes:
-          type: integer
-          format: int64
-        storage_key:
-          type: string
-        sha256:
-          type: string
-      required: [filename, content_type, storage_key]
+          default: evidence
+      required: [artifact_id]
 
     IntakeEventCreateRequest:
       type: object
@@ -309,6 +385,7 @@ components:
         source:
           type: string
           enum: [gmail, webform, manual]
+          description: Use manual for Admin UI intake.
         external_id:
           type: string
         conversation_key:
@@ -320,22 +397,34 @@ components:
           type: string
         subject:
           type: string
+          description: Server truncates to 200 characters if longer.
         payload_text:
           type: string
+          description: Server truncates to 4000 characters if longer.
         customer_name:
           type: string
+          description: Optional. If empty, server will use from_address as fallback. Server truncates to 120 characters if longer.
         source_ref:
           type: string
         attachments:
           type: array
+          maxItems: 20
           items:
             $ref: '#/components/schemas/IntakeAttachmentInput'
+      anyOf:
+        - required: [subject]
+          properties:
+            subject:
+              minLength: 1
+        - required: [payload_text]
+          properties:
+            payload_text:
+              minLength: 1
       required:
         - source
         - external_id
         - conversation_key
         - occurred_at
-        - customer_name
 
     IntakeEventCreateResponse:
       type: object
@@ -355,11 +444,15 @@ components:
     PresignRequest:
       type: object
       properties:
+        source:
+          type: string
+          enum: [gmail, webform, manual]
         content_type:
           type: string
         filename:
           type: string
-      required: [content_type, filename]
+          description: Server normalizes and truncates to 120 characters if longer.
+      required: [source, content_type, filename]
 
     PresignResponse:
       type: object
@@ -381,6 +474,7 @@ components:
           format: int64
         sha256:
           type: string
+      description: In MVP, size_bytes/sha256 are stored without integrity verification.
       required: [size_bytes, sha256]
 
     LinkArtifactRequest:
@@ -518,14 +612,30 @@ paths:
           name: owner
           schema:
             type: string
+          description: Case-insensitive exact match.
         - in: query
           name: overdue
           schema:
             type: boolean
+          description: When true, filter status in (TRIAGED, IN_PROGRESS, WAITING) and due_at < now() (JST).
         - in: query
           name: q
           schema:
             type: string
+            minLength: 2
+          description: Case-insensitive contains in customer_name/summary/next_action (min length 2).
+        - in: query
+          name: order_by
+          schema:
+            type: string
+            enum: [updated_at, due_at]
+          description: Sort field (default: updated_at).
+        - in: query
+          name: order
+          schema:
+            type: string
+            enum: [asc, desc]
+          description: Sort order (default: desc).
         - in: query
           name: limit
           schema:
@@ -537,6 +647,7 @@ paths:
           schema:
             type: integer
             default: 0
+            maximum: 10000
       responses:
         '200':
           description: Work list
@@ -544,6 +655,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/WorkItemListResponse'
+        '400':
+          description: Invalid (e.g., q too short, offset too large)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Unauthorized
           content:
@@ -575,9 +692,15 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Conflict (expected_updated_at mismatch)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
     patch:
       tags: [WorkItems]
-      summary: Update work item fields (Starter: status/owner/due_at/next_action/closed_reason)
+      summary: Update work item fields (Starter: status/owner/due_at/next_action/summary/closed_reason)
       parameters:
         - in: path
           name: work_id
@@ -629,13 +752,19 @@ paths:
               schema:
                 $ref: '#/components/schemas/IntakeEventCreateResponse'
         '400':
-          description: Invalid
+          description: Invalid (missing required fields, subject/payload_text empty, artifact_id not found, or customer_name/from_address empty)
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '409':
-          description: Conflict (optional; usually handled as SKIP)
+          description: Conflict (artifact not READY / source mismatch / linked to another work, or idempotency conflict)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: Rate limited
           content:
             application/json:
               schema:
@@ -658,11 +787,24 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PresignResponse'
+        '400':
+          description: Invalid (unsupported content_type)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: Rate limited
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
 
   /artifacts/{artifact_id}/complete:
     post:
       tags: [Artifacts]
       summary: Mark artifact as READY (complete upload)
+      description: Idempotent if already READY; FAILED returns 409.
       parameters:
         - in: path
           name: artifact_id
@@ -683,6 +825,48 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Artifact'
+        '409':
+          description: Conflict (artifact status FAILED)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /artifacts/{artifact_id}/download:
+    get:
+      tags: [Artifacts]
+      summary: Get a signed download URL for an artifact
+      description: Only READY artifacts are downloadable. URL expires in 15 minutes.
+      parameters:
+        - in: path
+          name: artifact_id
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Signed download URL
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  download_url:
+                    type: string
+                required: [download_url]
+        '409':
+          description: Conflict (artifact not READY)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: Not found
           content:
@@ -719,6 +903,10 @@ paths:
     post:
       tags: [Artifacts]
       summary: Link an existing artifact to a work item
+      description: >
+        Artifact must be READY. Linking the same artifact to the same work is idempotent.
+        Linking an artifact already associated with another work returns 409.
+        Source mismatch is allowed in MVP but should be logged as a warning.
       parameters:
         - in: path
           name: work_id
@@ -743,11 +931,28 @@ paths:
                   ok:
                     type: boolean
                 required: [ok]
+        '400':
+          description: Invalid (artifact_id not found or total attachments exceeds 20)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Work not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Conflict (artifact not READY or linked to another work)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
 
   /webhooks/webform:
     post:
       tags: [Webhooks]
-      security: []
       summary: Webform webhook (maps to /intake-events internally)
       requestBody:
         required: true
@@ -764,6 +969,66 @@ paths:
               schema:
                 $ref: '#/components/schemas/HealthResponse'
 
+  /internal/jobs/daily-overdue:
+    post:
+      tags: [Internal]
+      summary: Run daily overdue job (manual trigger)
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/JobRunRequest'
+      responses:
+        '200':
+          description: Job executed or skipped
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobRunResponse'
+
+  /internal/jobs/weekly-digest:
+    post:
+      tags: [Internal]
+      summary: Run weekly digest job (manual trigger)
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/JobRunRequest'
+      responses:
+        '200':
+          description: Job executed or skipped
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobRunResponse'
+
+  /internal/ai/run:
+    post:
+      tags: [Internal]
+      summary: Run AI generation for a work item (manual trigger)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AiRunRequest'
+      responses:
+        '200':
+          description: AI executed or skipped
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AiRunResponse'
+        '404':
+          description: Work not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
   /ops-log:
     get:
       tags: [OpsLog]
@@ -774,10 +1039,29 @@ paths:
           schema:
             type: string
         - in: query
+          name: action
+          schema:
+            type: string
+        - in: query
+          name: result
+          schema:
+            type: string
+            enum: [OK, ERROR, SKIP]
+        - in: query
           name: work_id
           schema:
             type: string
             format: uuid
+        - in: query
+          name: from
+          schema:
+            type: string
+            format: date-time
+        - in: query
+          name: to
+          schema:
+            type: string
+            format: date-time
         - in: query
           name: limit
           schema:

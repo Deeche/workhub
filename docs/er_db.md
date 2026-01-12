@@ -1,9 +1,10 @@
+```mermaid
 erDiagram
   WORK_ITEMS ||--o{ INTAKE_EVENTS : "has"
   WORK_ITEMS ||--o{ WORK_AI_OUTPUTS : "has"
-  WORK_ITEMS ||--o{ OPS_LOG : "logs"
+  WORK_ITEMS |o--o{ OPS_LOG : "logs"
   WORK_ITEMS ||--o{ WORK_ARTIFACTS : "links"
-  ARTIFACTS ||--o{ WORK_ARTIFACTS : "linked_by"
+  ARTIFACTS ||--o| WORK_ARTIFACTS : "linked_by (MVP)"
 
   WORK_ITEMS {
     UUID work_id PK
@@ -56,6 +57,8 @@ erDiagram
     TIMESTAMPTZ created_at
   }
 
+  %% MVP note: an artifact links to only one work (re-link to same work is OK).
+
   WORK_AI_OUTPUTS {
     UUID id PK
     TIMESTAMPTZ created_at
@@ -82,3 +85,4 @@ erDiagram
     TEXT value
     TIMESTAMPTZ updated_at
   }
+```

@@ -16,6 +16,8 @@
 ## 1. 環境（顧客別分離）
 1顧客につき以下を持つ。
 
+- **運用形態**：MVPは Docker Compose で単一ホスト運用（1顧客=1環境）
+- **配置**：API/Jobs/Connector を同一ホストで運用（管理画面はMVP+で追加）
 - Postgres（DB）
 - Object Storage（bucket）
 - Secrets（APIキー、Gmail OAuth、AI APIキー等）
@@ -27,18 +29,26 @@
 ---
 
 ## 2. 必須設定（Config）
-DB `config` のキーを設定する（例）。
+DB `config` のキーを設定する（必須/任意）。
 
-- timezone（例：Asia/Tokyo）
+**必須**
+- timezone（`Asia/Tokyo` 固定）
 - business_hours（例：09:00-18:00）
-- triage_owner（例：ops@company.com）
 - default_sla_hours（例：24）
-- stale_warning_days（例：3）
-- stale_escalation_days（例：7）
-- notify_overdue_to（例：owner@company.com）
+- triage_owner（例：ops@company.com, lead@company.com）
+- notify_overdue_to（例：owner@company.com, manager@company.com）
 - weekly_digest_day（例：Mon）
-- ai_enabled（true/false）
+
+**任意（MVPのデフォルト）**
+- ai_enabled（true/false, default: false）
 - auto_send_enabled（**false固定**）
+- stale_warning_days（default: 0）
+- stale_escalation_days（default: 0）
+
+**共通ルール**
+- `triage_owner` / `notify_overdue_to` はカンマ区切り（空白トリム、大小文字同一扱いで重複排除）
+- 簡易メールバリデーションに通ること（無効があれば設定エラー）
+- `business_hours` は夜間跨ぎ非対応（開始<終了）
 
 ---
 
@@ -52,24 +62,47 @@ DB `config` のキーを設定する（例）。
 ### 3.2 Object Storage準備
 1) bucket作成（顧客専用）
 2) アクセスキー/署名URL用設定
-3) キー規約（例：`artifacts/{work_id}/{artifact_id}/...`）を統一
+3) キー規約（例：`artifacts/{artifact_id}/{filename}`）を統一
+4) UPLOADING が 24時間以上のものは FAILED にして削除候補（GC）
 
 ### 3.3 APIサーバ
 1) 環境変数をセット
 2) `GET /health/db` が200を返すことを確認
 3) `X-API-Key` を発行し、クライアント（コネクタ）へ配布
+4) DBセッション timezone を `Asia/Tokyo` に固定
+5) `config` の必須キーを投入（未設定の場合は起動エラーにする）
+6) APIキーは単一で運用（環境変数で設定、ローテ時は更新→再起動）
 
 ### 3.4 Gmail Connector（ポーリング）
 1) Gmail OAuth を設定
 2) 取り込み対象ラベル（例：WORKHUB_INTAKE）を作る（推奨）
 3) ポーリング間隔を設定（例：1〜5分）
 4) `POST /intake-events` がSKIP/OKで動くことを確認
-5) 添付があればストレージに保存→artifactsに紐付くことを確認
+5) 添付があれば `/artifacts/presign → upload → complete → intake` で紐付くことを確認
+6) エラー時の再試行ポリシー
+   - 5xx/timeout: 指数バックオフ+ジッタ（2s→4s→8s→16s→最大30s、最大5回）
+   - 429: `Retry-After` 優先
+   - 400: リトライしない
+   - 401: 停止してアラート
+   - 409: SKIP扱い
+   - 最大滞留は24hで打ち切り
 
 ### 3.5 Webフォーム（Webhook）
 1) Webhook URL を顧客フォームに設定（あなたのフォームなら自前）
-2) （推奨）HMAC署名や共有シークレットで認証
+2) `X-API-Key` で認証
 3) submission_id を external_id として intake に渡す
+4) エラー時の再試行ポリシー
+   - 5xx/timeout: 指数バックオフ+ジッタ（2s→4s→8s→16s→最大30s、最大5回）
+   - 429: `Retry-After` 優先
+   - 400: リトライしない
+   - 401: 停止してアラート
+   - 409: SKIP扱い
+   - 最大滞留は24hで打ち切り
+
+### 3.6 Notifier（SMTP標準 / SESオプション）
+1) `NOTIFIER_PROVIDER` を設定（`SMTP` または `SES`）
+2) `NOTIFY_FROM` を設定
+3) 宛先は To のみ（CC/BCC はMVP対象外）
 
 ---
 
@@ -77,11 +110,18 @@ DB `config` のキーを設定する（例）。
 
 ### 4.1 毎日（日次）
 - 顧客：NEWをトリアージ（owner/due/next_actionを入れてTRIAGEDへ）
-- Orchestrator：期限超過を検知しエスカレーション通知
+- Orchestrator：期限超過を検知しエスカレーション通知（`business_hours` 開始時刻に送信）
+  - business_hours外のジョブ実行は SKIP（次回開始時刻に送信）
 
 ### 4.2 毎週（週次）
-- Orchestrator：週次ダイジェスト（滞留/完了/KPI簡易）
+- Orchestrator：週次ダイジェスト（滞留/完了/KPI簡易、送信先は `notify_overdue_to`。`weekly_digest_day` の `business_hours` 開始時刻に送信）
 - 顧客：滞留の棚卸し（WAITINGが溜まっていないか）
+
+**週次ダイジェスト内容（固定）**
+- ステータス別件数サマリ（NEW/TRIAGED/IN_PROGRESS/WAITING/DONE）
+- overdue 上位N件（N=20）
+- DONEの直近7日分 上位N件（N=20）
+- stale_warning_days 超過の上位N件（N=20、stale_warning_days=0 の場合は含めない）
 
 ### 4.3 毎月（月次）
 - 棚卸し＆改善（Guardrail）
@@ -96,11 +136,30 @@ DB `config` のキーを設定する（例）。
 - コネクタの最終成功時刻（last_seen）
 - overdue件数（増え続けるなら運用が詰まり）
 - artifact の UPLOADING が一定時間残る（孤児/失敗）
+- `ops_log` は 90日保持（MVP運用）
 
 ### 5.2 アラート条件例
 - 10分以上 connector 成功がない（Gmailポーリング停止）
 - 期限超過通知ジョブが24h動いていない
-- ops_log ERROR が連続N回（例：5回）
+- ops_log ERROR が 1日で 10件以上
+
+### 5.2.1 アラート通知先/方法
+- 送信先: `OPS_ALERT_TO`（環境変数、カンマ区切り、lower+trim）
+- 方法: `NOTIFIER_PROVIDER` に従う（SMTP/SES）
+- 件名: `[WorkHub][ALERT][CRIT|WARN]`
+- CRIT: 即時（connector停止/ジョブ未実行24h）
+- WARN: 日次集計（ops_log ERROR >=10/日）
+
+### 5.3 SLO目安（運用基準）
+- intake → Work作成: 1分以内
+- AI L1: intake後 5分以内
+- 日次ジョブ: JST 9:00までに完了
+- 週次ダイジェスト: 設定曜日の `business_hours` 開始時刻までに完了
+
+### 5.4 データ保持/削除
+- `ops_log` は 90日保持（既定）
+- `work_items/intake_events/artifacts` は原則保持
+- 削除依頼時のみ手動削除（DB削除 + ストレージ削除をセットで実施）
 
 ---
 
@@ -144,7 +203,7 @@ DB `config` のキーを設定する（例）。
 
 ## 7. バックアップ/復旧
 ### 7.1 バックアップ
-- Postgres：毎日スナップショット（managedの自動バックアップ推奨）
+- Postgres：毎日スナップショット（7日保持、managedの自動バックアップ推奨）
 - Object Storage：バージョニング or ライフサイクル設定（必要に応じて）
 
 ### 7.2 復旧
@@ -170,6 +229,13 @@ DB `config` のキーを設定する（例）。
 - GMAIL_CLIENT_ID / GMAIL_CLIENT_SECRET / GMAIL_REFRESH_TOKEN
 - AI_API_KEY（任意）
 - CRON_ENABLED（true/false）
+- NOTIFIER_PROVIDER=SMTP|SES
+- NOTIFY_FROM
+- NOTIFY_REPLY_TO（任意）
+- SMTP_HOST / SMTP_PORT / SMTP_USER / SMTP_PASS / SMTP_SECURE（SMTP利用時）
+- AWS_REGION / AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY（SES利用時）
+- SES_CONFIGURATION_SET（任意）
+- OPS_ALERT_TO
 
 ---
 
@@ -177,4 +243,3 @@ DB `config` のキーを設定する（例）。
 - 変更は必ず「テスト→本番」
 - ルール/閾値は config で変える（コード変更を減らす）
 - 重大変更（通知先変更、SLA変更）は顧客合意
-

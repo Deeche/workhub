@@ -13,6 +13,13 @@
    - work_items: (source_channel, conversation_key) unique
 4) **画像/添付のバイナリはDBに入れない**  
    - artifacts はメタデータと storage_key のみ
+5) **時刻はJST運用**  
+   - DBセッション timezone は `Asia/Tokyo` 固定  
+   - 日次判定は `current_date`（JST）を使う
+6) **raw_payload_ref は任意**  
+   - 生データ保存先を参照するためのフィールド（MVPは空でOK）
+7) **source_ref は任意**  
+   - 初回intake時に `work_items.source_ref` へ保存する
 
 ---
 
@@ -21,9 +28,9 @@
 ```
 work_items (1) ───< intake_events (many)
     |
-    | (many-to-many via work_artifacts)
+    | (one-to-many via work_artifacts)
     v
-work_artifacts >─── (many) artifacts
+work_artifacts >─── (1) artifacts
 
 work_items (1) ───< work_ai_outputs (many)
 work_items (0..1) ───< ops_log (many)
@@ -112,7 +119,7 @@ CREATE TABLE artifacts (
   content_type      TEXT NOT NULL,
   size_bytes        BIGINT NOT NULL DEFAULT 0,
   sha256            TEXT NOT NULL DEFAULT '',
-  status            TEXT NOT NULL CHECK (status IN ('UPLOADING','READY','FAILED')) DEFAULT 'READY',
+  status            TEXT NOT NULL CHECK (status IN ('UPLOADING','READY','FAILED')) DEFAULT 'UPLOADING',
   error_message     TEXT NOT NULL DEFAULT ''
 );
 
@@ -124,7 +131,8 @@ CREATE TABLE work_artifacts (
   artifact_id       UUID NOT NULL REFERENCES artifacts(artifact_id) ON DELETE CASCADE,
   role              TEXT NOT NULL DEFAULT 'evidence',
   created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
-  PRIMARY KEY (work_id, artifact_id)
+  PRIMARY KEY (work_id, artifact_id),
+  UNIQUE (artifact_id)
 );
 
 
@@ -187,6 +195,9 @@ DBとストレージはトランザクションが跨げないため、次の型
 - DB先行：artifacts(status=UPLOADING) → アップロード → completeでREADY
 - 孤児ファイル掃除（GC）：
   - UPLOADING のまま一定時間経過したものは FAILED にし、ストレージも削除候補にする
+- `work_artifacts` の紐付けは `READY` のみ
+- intake 経由の紐付けでは `artifact.source` の一致を要求する
+- MVPでは `artifact_id` は単一Workにのみ紐付け（同一Workへの再リンクはOK）
 
 ---
 
@@ -203,6 +214,7 @@ WHERE status IN ('TRIAGED','IN_PROGRESS','WAITING')
   AND due_at IS NOT NULL AND due_at < now()
 ORDER BY due_at ASC;
 ```
+注: DBセッション timezone を Asia/Tokyo に固定して評価する
 
 ### 6.3 週次完了
 ```sql
@@ -217,4 +229,3 @@ ORDER BY updated_at DESC;
 - schema変更は必ず migration で管理
 - 破壊的変更（列削除/型変更）は後方互換の段階を踏む
 - production では migration をCI/CDで自動適用する場合、ロックとロールバック方針を用意する
-
