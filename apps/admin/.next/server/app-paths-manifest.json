@@ -1,0 +1,12 @@
+{
+  "/_not-found/page": "app/_not-found/page.js",
+  "/page": "app/page.js",
+  "/intake/page": "app/intake/page.js",
+  "/work/[workId]/page": "app/work/[workId]/page.js",
+  "/api/work-items/route": "app/api/work-items/route.js",
+  "/config/page": "app/config/page.js",
+  "/api/config/route": "app/api/config/route.js",
+  "/jobs/page": "app/jobs/page.js",
+  "/ai/page": "app/ai/page.js",
+  "/ops-log/page": "app/ops-log/page.js"
+}

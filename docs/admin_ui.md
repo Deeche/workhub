@@ -355,6 +355,10 @@ flowchart LR
 - 409/400 などのエラーをUIにそのまま透過
 - 管理画面は Route Handlers 経由でのみ API を呼ぶ（ブラウザから直呼びしない）
 
+**管理画面の環境変数**
+- `WORKHUB_API_BASE_URL`（例: `http://localhost:3000`）
+- `WORKHUB_API_KEY`（APIキー注入用）
+
 **管理画面用API（Route Handlers）のリクエスト/レスポンス例**
 
 Work一覧  

@@ -64,6 +64,8 @@ DB `config` のキーを設定する（必須/任意）。
 2) アクセスキー/署名URL用設定
 3) キー規約（例：`artifacts/{artifact_id}/{filename}`）を統一
 4) UPLOADING が 24時間以上のものは FAILED にして削除候補（GC）
+   - 既定は DBのみ更新、ストレージ削除は `STORAGE_DELETE_ON_GC=true` の場合のみ実行
+   - ジョブは毎日 03:30 JST に実行
 
 ### 3.3 APIサーバ
 1) 環境変数をセット
@@ -131,7 +133,14 @@ DB `config` のキーを設定する（必須/任意）。
 ---
 
 ## 5. 監視（Observability）
+### 5.0 監視設計の前提
+- **MVPは単一ホスト + Docker Compose** を前提に、まずは「死活」「ジョブ実行」「ERROR増加」を確実に検知する
+- **アプリログ（stdout）と `ops_log` を分けて運用**する（ログ=障害調査、ops_log=業務イベント）
+- 監視は **JST基準** で判断する（ジョブ/期限超過の基準と一致させる）
+
 ### 5.1 監視対象（最低限）
+- APIの死活（`GET /health`）
+- DB接続の死活（`GET /health/db`）
 - `ops_log` の ERROR 件数（connector/intake/orchestrator/ai）
 - コネクタの最終成功時刻（last_seen）
 - overdue件数（増え続けるなら運用が詰まり）
@@ -140,7 +149,10 @@ DB `config` のキーを設定する（必須/任意）。
 
 ### 5.2 アラート条件例
 - 10分以上 connector 成功がない（Gmailポーリング停止）
+- `GET /health` が連続で失敗（API停止）
+- `GET /health/db` が連続で失敗（DB接続異常）
 - 期限超過通知ジョブが24h動いていない
+- `artifact_gc` が48h動いていない
 - ops_log ERROR が 1日で 10件以上
 
 ### 5.2.1 アラート通知先/方法
@@ -149,6 +161,37 @@ DB `config` のキーを設定する（必須/任意）。
 - 件名: `[WorkHub][ALERT][CRIT|WARN]`
 - CRIT: 即時（connector停止/ジョブ未実行24h）
 - WARN: 日次集計（ops_log ERROR >=10/日）
+
+### 5.2.2 監視用SQL（例）
+```
+-- ops_log ERROR の集計（直近24h）
+select component, action, count(*) as errors
+from ops_log
+where result = 'ERROR'
+  and created_at >= now() - interval '24 hours'
+group by component, action
+order by errors desc;
+
+-- 日次/週次ジョブの最終成功
+select max(created_at) as last_daily_overdue_ok
+from ops_log
+where action = 'job_daily_overdue' and result = 'OK';
+
+select max(created_at) as last_weekly_digest_ok
+from ops_log
+where action = 'job_weekly_digest' and result = 'OK';
+
+-- GCの最終成功
+select max(created_at) as last_artifact_gc_ok
+from ops_log
+where action = 'artifact_gc' and result = 'OK';
+
+-- UPLOADINGが残っている件数（24h超）
+select count(*) as stale_uploading
+from artifacts
+where status = 'UPLOADING'
+  and created_at < now() - interval '24 hours';
+```
 
 ### 5.3 SLO目安（運用基準）
 - intake → Work作成: 1分以内
@@ -160,6 +203,14 @@ DB `config` のキーを設定する（必須/任意）。
 - `ops_log` は 90日保持（既定）
 - `work_items/intake_events/artifacts` は原則保持
 - 削除依頼時のみ手動削除（DB削除 + ストレージ削除をセットで実施）
+
+### 5.5 ログ集約（推奨）
+- **ログ形式**：API/Jobs/ConnectorはJSONログ（stdout）を前提
+- **最低要件**：検索可能 / 14〜30日保持 / `work_id`・`component`・`action` で追えること
+- **推奨構成（単一ホスト）**：
+  - 方式A: Docker logging driver → CloudWatch Logs（AWS運用時）
+  - 方式B: Promtail → Grafana Loki（オンプレ/小規模）
+- **注意**：`ops_log` は業務イベントの追跡用であり、アプリログの代替ではない
 
 ---
 
@@ -205,10 +256,23 @@ DB `config` のキーを設定する（必須/任意）。
 ### 7.1 バックアップ
 - Postgres：毎日スナップショット（7日保持、managedの自動バックアップ推奨）
 - Object Storage：バージョニング or ライフサイクル設定（必要に応じて）
+- 添付は **DBがSSOT** だが、復旧時間短縮のためストレージ側も保持する
 
-### 7.2 復旧
+### 7.2 バックアップ実行例（単一ホスト）
+```
+# Postgres（ローカル/Compose想定）
+pg_dump -Fc -h localhost -U workhub -d workhub > /backups/workhub_$(date +%F).dump
+
+# 直近7日だけ残す例
+find /backups -name 'workhub_*.dump' -type f -mtime +7 -delete
+```
+
+### 7.3 復旧
 - まずDBを復旧 → SSOTが戻る
 - artifacts が欠けた場合は storage_key を辿って再取り込み（可能なら）
+
+### 7.4 バックアップ検証
+- 月1回は **実際に復元できるか** を検証する（別環境でリストア）
 
 ---
 
@@ -236,6 +300,7 @@ DB `config` のキーを設定する（必須/任意）。
 - AWS_REGION / AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY（SES利用時）
 - SES_CONFIGURATION_SET（任意）
 - OPS_ALERT_TO
+- STORAGE_DELETE_ON_GC（true/false）
 
 ---
 
